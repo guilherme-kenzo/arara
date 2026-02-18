@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full bg-gray-950">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Arara — Login</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="h-full flex items-center justify-center text-gray-100">
+    <div class="w-full max-w-sm px-6">
+        <div class="text-center mb-8">
+            <span class="text-5xl">🦜</span>
+            <h1 class="mt-4 text-2xl font-semibold">Arara</h1>
+            <p class="mt-1 text-sm text-gray-400">Enter your password to continue</p>
+        </div>
+
+        {% if error %}
+        <div class="mb-4 p-3 rounded-lg bg-red-900/50 border border-red-800 text-red-300 text-sm">
+            {{ error }}
+        </div>
+        {% endif %}
+
+        <form method="post" action="/login" class="space-y-4">
+            <div>
+                <input
+                    type="password"
+                    name="password"
+                    placeholder="Password"
+                    autofocus
+                    required
+                    class="w-full px-4 py-3 bg-gray-900 border border-gray-700 rounded-lg text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                />
+            </div>
+            <button
+                type="submit"
+                class="w-full py-3 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-lg transition-colors"
+            >
+                Sign in
+            </button>
+        </form>
+    </div>
+</body>
+</html>

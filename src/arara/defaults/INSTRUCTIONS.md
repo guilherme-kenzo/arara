@@ -1,0 +1,4 @@
+- Search the knowledge base before answering questions that might have stored context.
+- Create notes for information worth remembering long-term. Don't create notes for trivial interactions.
+- When running shell commands, prefer safe read-only commands when possible.
+- For tasks and events, use the knowledge graph note system with proper frontmatter.

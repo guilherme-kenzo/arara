@@ -1,0 +1,286 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="flex-1 flex flex-col" x-data="chatApp()" x-init="init()">
+    <!-- Messages area -->
+    <div id="messages" class="flex-1 overflow-y-auto px-4 py-6 space-y-4" x-ref="messages">
+        {% for msg in messages %}
+        {% if msg.role in ('user', 'assistant') %}
+        <div class="flex {{ 'justify-end' if msg.role == 'user' else 'justify-start' }}">
+            <div class="{{ 'bg-blue-600 text-white' if msg.role == 'user' else 'bg-gray-800 text-gray-100' }} rounded-2xl px-4 py-3 max-w-2xl {{ 'rounded-br-md' if msg.role == 'user' else 'rounded-bl-md' }}">
+                {% if msg.role == 'assistant' %}
+                <div class="prose-chat text-sm markdown-render" data-content="{{ msg.content | e }}"></div>
+                {% else %}
+                <p class="text-sm whitespace-pre-wrap">{{ msg.content }}</p>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
+        {% endfor %}
+
+        <!-- Streaming message container -->
+        <div x-show="streaming" x-cloak class="flex justify-start" id="stream-container">
+            <div class="bg-gray-800 text-gray-100 rounded-2xl rounded-bl-md px-4 py-3 max-w-2xl">
+                <!-- Tool calls -->
+                <template x-for="(tc, idx) in toolCalls" :key="idx">
+                    <div class="mb-2 text-xs">
+                        <div class="flex items-center gap-2 text-gray-400">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
+                            </svg>
+                            <span x-text="tc.tool_name"></span>
+                        </div>
+                    </div>
+                </template>
+
+                <!-- Approval prompt -->
+                <template x-if="pendingApproval">
+                    <div class="my-2 p-3 bg-yellow-900/30 border border-yellow-700/50 rounded-lg">
+                        <p class="text-xs text-yellow-300 mb-1">Bash command requires approval:</p>
+                        <pre class="text-xs bg-gray-900 p-2 rounded my-2 overflow-x-auto"><code x-text="pendingApproval.command"></code></pre>
+                        <div class="flex gap-2">
+                            <button @click="resolveApproval(true)" class="px-3 py-1 text-xs bg-green-700 hover:bg-green-600 rounded transition-colors">Allow</button>
+                            <button @click="resolveApproval(false)" class="px-3 py-1 text-xs bg-red-700 hover:bg-red-600 rounded transition-colors">Deny</button>
+                        </div>
+                    </div>
+                </template>
+
+                <!-- Streamed content -->
+                <div class="prose-chat text-sm" x-html="renderMarkdown(streamContent)"></div>
+
+                <!-- Loading indicator -->
+                <div x-show="!streamContent && !pendingApproval" class="flex items-center gap-1 py-1">
+                    <div class="w-1.5 h-1.5 bg-gray-500 rounded-full animate-bounce" style="animation-delay: 0ms"></div>
+                    <div class="w-1.5 h-1.5 bg-gray-500 rounded-full animate-bounce" style="animation-delay: 150ms"></div>
+                    <div class="w-1.5 h-1.5 bg-gray-500 rounded-full animate-bounce" style="animation-delay: 300ms"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Input bar -->
+    <div class="border-t border-gray-800 p-4">
+        <form @submit.prevent="sendMessage()" class="flex gap-3 max-w-4xl mx-auto">
+            <input type="hidden" name="conversation_id" value="{{ current_conv_id }}">
+            <textarea
+                x-model="input"
+                @keydown.enter.prevent="if (!$event.shiftKey) sendMessage()"
+                placeholder="Type a message..."
+                rows="1"
+                class="flex-1 px-4 py-3 bg-gray-900 border border-gray-700 rounded-xl text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
+                :disabled="streaming"
+            ></textarea>
+            <button
+                type="submit"
+                :disabled="streaming || !input.trim()"
+                class="px-4 py-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl transition-colors"
+            >
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/>
+                </svg>
+            </button>
+        </form>
+    </div>
+</div>
+{% endblock %}
+
+{% block right_sidebar %}
+<!-- Right Sidebar: Conversation History -->
+<aside
+    x-show="rightOpen"
+    x-cloak
+    class="w-64 bg-gray-900 border-l border-gray-800 flex flex-col shrink-0"
+>
+    <div class="flex items-center justify-between h-14 px-4 border-b border-gray-800">
+        <h2 class="text-sm font-medium text-gray-300">Conversations</h2>
+        <button @click="rightOpen = false" class="text-gray-500 hover:text-gray-300">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+            </svg>
+        </button>
+    </div>
+
+    <!-- New conversation button -->
+    <div class="px-3 py-2">
+        <form action="/conversations/new" method="post">
+            <button type="submit" class="w-full px-3 py-2 text-sm bg-gray-800 hover:bg-gray-700 rounded-lg transition-colors text-gray-300 flex items-center gap-2">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+                </svg>
+                New conversation
+            </button>
+        </form>
+    </div>
+
+    <!-- Conversation list -->
+    <div class="flex-1 overflow-y-auto px-3 py-1 space-y-1">
+        {% for conv in conversations %}
+        <a href="/?conv={{ conv.id }}"
+           class="block px-3 py-2 rounded-lg text-sm transition-colors {{ 'bg-gray-800 text-white' if conv.id == current_conv_id else 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200' }}">
+            <div class="truncate">#{{ conv.id }}</div>
+            <div class="text-xs text-gray-500 mt-0.5">{{ conv.created_at.strftime('%b %d, %H:%M') }}</div>
+        </a>
+        {% endfor %}
+    </div>
+</aside>
+
+<!-- Toggle right sidebar button (when closed) -->
+<button
+    x-show="!rightOpen"
+    x-cloak
+    @click="rightOpen = true"
+    class="fixed right-4 top-4 p-2 bg-gray-800 hover:bg-gray-700 rounded-lg text-gray-400 hover:text-white transition-colors z-10"
+    title="Show conversations"
+>
+    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/>
+    </svg>
+</button>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function chatApp() {
+    return {
+        input: '',
+        streaming: false,
+        streamContent: '',
+        toolCalls: [],
+        pendingApproval: null,
+        convId: {{ current_conv_id }},
+
+        init() {
+            // Render markdown for server-rendered messages
+            document.querySelectorAll('.markdown-render').forEach(el => {
+                const raw = el.getAttribute('data-content');
+                if (raw) {
+                    try { el.innerHTML = marked.parse(raw); }
+                    catch { el.textContent = raw; }
+                }
+            });
+            this.scrollToBottom();
+        },
+
+        renderMarkdown(text) {
+            if (!text) return '';
+            try {
+                return marked.parse(text);
+            } catch {
+                return text;
+            }
+        },
+
+        scrollToBottom() {
+            this.$nextTick(() => {
+                const el = this.$refs.messages;
+                if (el) el.scrollTop = el.scrollHeight;
+            });
+        },
+
+        async sendMessage() {
+            const text = this.input.trim();
+            if (!text || this.streaming) return;
+
+            this.input = '';
+            this.streaming = true;
+            this.streamContent = '';
+            this.toolCalls = [];
+            this.pendingApproval = null;
+
+            // Add user message to DOM
+            const messagesEl = this.$refs.messages;
+            const userBubble = document.createElement('div');
+            userBubble.className = 'flex justify-end';
+            userBubble.innerHTML = `<div class="bg-blue-600 text-white rounded-2xl rounded-br-md px-4 py-3 max-w-2xl"><p class="text-sm whitespace-pre-wrap">${this.escapeHtml(text)}</p></div>`;
+            messagesEl.insertBefore(userBubble, document.getElementById('stream-container'));
+            this.scrollToBottom();
+
+            // Send message
+            const formData = new FormData();
+            formData.append('message', text);
+            formData.append('conversation_id', this.convId);
+
+            try {
+                await fetch('/chat/send', { method: 'POST', body: formData });
+            } catch (err) {
+                console.error('Send failed:', err);
+                this.streaming = false;
+                return;
+            }
+
+            // Start SSE stream
+            const evtSource = new EventSource(`/chat/stream/${this.convId}`);
+
+            evtSource.addEventListener('assistant', (e) => {
+                const data = JSON.parse(e.data);
+                this.streamContent = data.content;
+                this.scrollToBottom();
+            });
+
+            evtSource.addEventListener('tool_call', (e) => {
+                const data = JSON.parse(e.data);
+                this.toolCalls.push(data);
+                this.scrollToBottom();
+            });
+
+            evtSource.addEventListener('tool_result', (e) => {
+                // Could show inline, for now just scroll
+                this.scrollToBottom();
+            });
+
+            evtSource.addEventListener('approval', (e) => {
+                const data = JSON.parse(e.data);
+                this.pendingApproval = data;
+                this.scrollToBottom();
+            });
+
+            evtSource.addEventListener('done', (e) => {
+                evtSource.close();
+                const data = JSON.parse(e.data);
+
+                // Replace streaming container with final message
+                if (data.content) {
+                    const finalBubble = document.createElement('div');
+                    finalBubble.className = 'flex justify-start';
+                    finalBubble.innerHTML = `<div class="bg-gray-800 text-gray-100 rounded-2xl rounded-bl-md px-4 py-3 max-w-2xl"><div class="prose-chat text-sm">${this.renderMarkdown(data.content)}</div></div>`;
+                    messagesEl.insertBefore(finalBubble, document.getElementById('stream-container'));
+                }
+
+                this.streaming = false;
+                this.streamContent = '';
+                this.toolCalls = [];
+                this.pendingApproval = null;
+                this.scrollToBottom();
+            });
+
+            evtSource.addEventListener('error', (e) => {
+                evtSource.close();
+                this.streaming = false;
+            });
+        },
+
+        async resolveApproval(approved) {
+            if (!this.pendingApproval) return;
+            const formData = new FormData();
+            formData.append('approved', approved);
+
+            try {
+                await fetch(`/chat/approve/${this.pendingApproval.request_id}`, {
+                    method: 'POST',
+                    body: formData,
+                });
+                this.pendingApproval = null;
+            } catch (err) {
+                console.error('Approval failed:', err);
+            }
+        },
+
+        escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        },
+    };
+}
+</script>
+{% endblock %}

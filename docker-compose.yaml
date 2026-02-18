@@ -1,0 +1,70 @@
+services:
+  arara:
+    build: .
+    env_file: .env
+    volumes:
+      - ./data:/home/arara/app/data
+      - ./config:/home/arara/app/config
+      - ./data/gogcli:/home/arara/.config/gogcli
+      - /home/guilherme/Notes:/mnt/Notes
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  web:
+    build: .
+    command: ["uv", "run", "uvicorn", "arara.web:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/home/arara/app/data
+      - ./config:/home/arara/app/config
+      - ./data/gogcli:/home/arara/.config/gogcli
+      - /home/guilherme/Notes:/mnt/Notes
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  celery-worker:
+    build: .
+    command: ["uv", "run", "celery", "-A", "arara.worker", "worker", "--loglevel=info"]
+    env_file: .env
+    volumes:
+      - ./data:/home/arara/app/data
+      - ./config:/home/arara/app/config
+      - ./data/gogcli:/home/arara/.config/gogcli
+      - /home/guilherme/Notes:/mnt/Notes
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  celery-beat:
+    build: .
+    command: ["uv", "run", "celery", "-A", "arara.worker", "beat", "--loglevel=info"]
+    env_file: .env
+    volumes:
+      - ./data:/home/arara/app/data
+      - ./config:/home/arara/app/config
+      - /home/guilherme/Notes:/mnt/Notes
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  redis-data:

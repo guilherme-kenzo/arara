@@ -1,0 +1,97 @@
+services:
+  arara:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    env_file: .env
+    volumes:
+      - ./src:/home/arara/app/src
+      - ./tests:/home/arara/app/tests
+      - ./config:/home/arara/app/config
+      - ./scripts:/home/arara/app/scripts
+      - ./migrations:/home/arara/app/migrations
+      - ./data:/home/arara/app/data
+      - ./data/gogcli:/home/arara/.config/gogcli
+      - /home/guilherme/Notes:/mnt/Notes
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    command: >
+      watchmedo auto-restart
+        --directory src
+        --pattern '*.py;*.html'
+        --recursive
+        --
+        uv run uvicorn arara.web:create_app --factory --host 0.0.0.0 --port 8000 --reload
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./src:/home/arara/app/src
+      - ./tests:/home/arara/app/tests
+      - ./config:/home/arara/app/config
+      - ./data:/home/arara/app/data
+      - ./data/gogcli:/home/arara/.config/gogcli
+      - /home/guilherme/Notes:/mnt/Notes
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  celery-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    command: >
+      watchmedo auto-restart
+        --directory src
+        --pattern '*.py'
+        --recursive
+        --
+        uv run celery -A arara.worker worker --loglevel=info
+    env_file: .env
+    volumes:
+      - ./src:/home/arara/app/src
+      - ./tests:/home/arara/app/tests
+      - ./config:/home/arara/app/config
+      - ./data:/home/arara/app/data
+      - ./data/gogcli:/home/arara/.config/gogcli
+      - /home/guilherme/Notes:/mnt/Notes
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  celery-beat:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    command: ["uv", "run", "celery", "-A", "arara.worker", "beat", "--loglevel=info"]
+    env_file: .env
+    volumes:
+      - ./src:/home/arara/app/src
+      - ./tests:/home/arara/app/tests
+      - ./config:/home/arara/app/config
+      - ./data:/home/arara/app/data
+      - /home/guilherme/Notes:/mnt/Notes
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  redis-data:

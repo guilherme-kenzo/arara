@@ -1,0 +1,25 @@
+edge_types:
+  part_of:
+    inverse: has_part
+    description: This note is a subtopic or component of the target
+    symmetric: false
+
+  depends_on:
+    inverse: dependency_of
+    description: Understanding this note requires the target
+    symmetric: false
+
+  follows:
+    inverse: preceded_by
+    description: This note continues or follows up on the target
+    symmetric: false
+
+  contradicts:
+    inverse: contradicts
+    description: This note disagrees with or supersedes the target
+    symmetric: true
+
+  example_of:
+    inverse: has_example
+    description: This note is a concrete instance of the target concept
+    symmetric: false

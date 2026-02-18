@@ -1,0 +1,170 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="flex-1 overflow-y-auto">
+    <div class="max-w-3xl mx-auto px-6 py-8">
+        <h1 class="text-xl font-semibold mb-6">Configuration</h1>
+
+        {% if saved %}
+        <div class="mb-6 p-3 rounded-lg bg-green-900/50 border border-green-800 text-green-300 text-sm">
+            Configuration saved successfully.
+        </div>
+        {% endif %}
+
+        <form method="post" action="/config" class="space-y-8">
+            <!-- Roles -->
+            <section>
+                <h2 class="text-sm font-medium text-gray-300 uppercase tracking-wide mb-3">Roles</h2>
+                <div class="grid grid-cols-2 gap-4">
+                    {% for role in ['main', 'evaluator', 'search', 'linker'] %}
+                    <div>
+                        <label class="block text-xs text-gray-400 mb-1 capitalize">{{ role }}</label>
+                        <select name="roles_{{ role }}" class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                            {% for mn in model_names %}
+                            <option value="{{ mn }}" {{ 'selected' if config.get('roles', {}).get(role) == mn else '' }}>{{ mn }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    {% endfor %}
+                </div>
+            </section>
+
+            <!-- Telegram -->
+            <section>
+                <h2 class="text-sm font-medium text-gray-300 uppercase tracking-wide mb-3">Telegram</h2>
+                <div>
+                    <label class="block text-xs text-gray-400 mb-1">Allowed User IDs (comma-separated)</label>
+                    <input type="text" name="telegram_allowed_user_ids"
+                           value="{{ config.get('telegram', {}).get('allowed_user_ids', []) | join(', ') }}"
+                           class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                </div>
+            </section>
+
+            <!-- Paths -->
+            <section>
+                <h2 class="text-sm font-medium text-gray-300 uppercase tracking-wide mb-3">Paths</h2>
+                <div class="space-y-3">
+                    {% for key in ['data_base', 'config', 'database'] %}
+                    <div>
+                        <label class="block text-xs text-gray-400 mb-1">{{ key }}</label>
+                        <input type="text" name="paths_{{ key }}"
+                               value="{{ config.get('paths', {}).get(key, '') }}"
+                               class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    </div>
+                    {% endfor %}
+                </div>
+            </section>
+
+            <!-- Redis -->
+            <section>
+                <h2 class="text-sm font-medium text-gray-300 uppercase tracking-wide mb-3">Redis</h2>
+                <div>
+                    <label class="block text-xs text-gray-400 mb-1">URL</label>
+                    <input type="text" name="redis_url"
+                           value="{{ config.get('redis', {}).get('url', '') }}"
+                           class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                </div>
+            </section>
+
+            <!-- Whisper -->
+            <section>
+                <h2 class="text-sm font-medium text-gray-300 uppercase tracking-wide mb-3">Whisper</h2>
+                <div>
+                    <label class="block text-xs text-gray-400 mb-1">Mode</label>
+                    <select name="whisper_mode" class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        <option value="api" {{ 'selected' if config.get('whisper', {}).get('mode') == 'api' else '' }}>API</option>
+                        <option value="local" {{ 'selected' if config.get('whisper', {}).get('mode') == 'local' else '' }}>Local</option>
+                    </select>
+                </div>
+            </section>
+
+            <!-- MCP Servers -->
+            <section x-data='{ servers: {{ config.get("mcp_servers", []) | tojson }} }'>
+                <div class="flex items-center justify-between mb-3">
+                    <h2 class="text-sm font-medium text-gray-300 uppercase tracking-wide">MCP Servers</h2>
+                    <button type="button" @click="servers.push({name: '', command: '', args: []})"
+                            class="text-xs text-blue-400 hover:text-blue-300">+ Add server</button>
+                </div>
+                <div class="space-y-3">
+                    <template x-for="(srv, idx) in servers" :key="idx">
+                        <div class="p-3 bg-gray-900 border border-gray-700 rounded-lg space-y-2">
+                            <div class="flex gap-3">
+                                <div class="flex-1">
+                                    <label class="block text-xs text-gray-400 mb-1">Name</label>
+                                    <input type="text" :name="'mcp_name'" x-model="srv.name"
+                                           class="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                </div>
+                                <div class="flex-1">
+                                    <label class="block text-xs text-gray-400 mb-1">Command</label>
+                                    <input type="text" :name="'mcp_command'" x-model="srv.command"
+                                           class="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                </div>
+                            </div>
+                            <div class="flex gap-3 items-end">
+                                <div class="flex-1">
+                                    <label class="block text-xs text-gray-400 mb-1">Args (comma-separated)</label>
+                                    <input type="text" :name="'mcp_args'" :value="Array.isArray(srv.args) ? srv.args.join(', ') : ''"
+                                           class="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                </div>
+                                <button type="button" @click="servers.splice(idx, 1)"
+                                        class="px-3 py-2 text-xs text-red-400 hover:text-red-300 border border-red-800 rounded hover:bg-red-900/30 transition-colors">Remove</button>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+            </section>
+
+            <!-- Knowledge Paths -->
+            <section x-data='{ paths: Object.entries({{ config.get("knowledge_paths", {}) | tojson }}).map(([k,v]) => ({key: k, value: v})) }'>
+                <div class="flex items-center justify-between mb-3">
+                    <h2 class="text-sm font-medium text-gray-300 uppercase tracking-wide">Knowledge Paths</h2>
+                    <button type="button" @click="paths.push({key: '', value: ''})"
+                            class="text-xs text-blue-400 hover:text-blue-300">+ Add path</button>
+                </div>
+                <div class="space-y-2">
+                    <template x-for="(kp, idx) in paths" :key="idx">
+                        <div class="flex gap-3 items-center">
+                            <div class="w-24">
+                                <input type="text" :name="'kp_key'" x-model="kp.key" placeholder="User ID"
+                                       class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                            </div>
+                            <div class="flex-1">
+                                <input type="text" :name="'kp_value'" x-model="kp.value" placeholder="/path/to/notes"
+                                       class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                            </div>
+                            <button type="button" @click="paths.splice(idx, 1)"
+                                    class="text-red-400 hover:text-red-300 text-xs">Remove</button>
+                        </div>
+                    </template>
+                </div>
+            </section>
+
+            <!-- Web Config -->
+            <section>
+                <h2 class="text-sm font-medium text-gray-300 uppercase tracking-wide mb-3">Web</h2>
+                <div class="space-y-3">
+                    <div>
+                        <label class="block text-xs text-gray-400 mb-1">Password Hash</label>
+                        <input type="text" name="web_password_hash"
+                               value="{{ config.get('web', {}).get('password_hash', '') }}"
+                               class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono text-xs">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-400 mb-1">Secret Key</label>
+                        <input type="text" name="web_secret_key"
+                               value="{{ config.get('web', {}).get('secret_key', '') }}"
+                               class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    </div>
+                </div>
+            </section>
+
+            <div class="pt-4">
+                <button type="submit"
+                        class="px-6 py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors">
+                    Save Configuration
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

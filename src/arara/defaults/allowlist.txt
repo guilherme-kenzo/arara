@@ -1,0 +1,11 @@
+^ls(\s.*)?$
+^cat(\s.*)?$
+^head(\s.*)?$
+^tail(\s.*)?$
+^df(\s.*)?$
+^free(\s.*)?$
+^uptime$
+^whoami$
+^pwd$
+^echo(\s.*)?$
+^date$

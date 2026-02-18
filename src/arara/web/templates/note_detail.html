@@ -1,0 +1,313 @@
+{% extends "base.html" %}
+
+{% block head %}
+{% if note %}
+<link href="https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.snow.css" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/turndown@7.2.0/dist/turndown.js"></script>
+<style>
+    /* Quill dark theme overrides */
+    .ql-toolbar.ql-snow {
+        border-color: #374151;
+        background: #111827;
+    }
+    .ql-toolbar .ql-stroke { stroke: #9ca3af; }
+    .ql-toolbar .ql-fill { fill: #9ca3af; }
+    .ql-toolbar .ql-picker-label { color: #9ca3af; }
+    .ql-toolbar .ql-picker-options {
+        background: #1f2937;
+        border-color: #374151;
+    }
+    .ql-toolbar .ql-picker-item { color: #d1d5db; }
+    .ql-toolbar button:hover .ql-stroke,
+    .ql-toolbar .ql-picker-label:hover .ql-stroke { stroke: #f3f4f6; }
+    .ql-toolbar button:hover .ql-fill,
+    .ql-toolbar .ql-picker-label:hover .ql-fill { fill: #f3f4f6; }
+    .ql-toolbar button.ql-active .ql-stroke { stroke: #60a5fa; }
+    .ql-toolbar button.ql-active .ql-fill { fill: #60a5fa; }
+    .ql-container.ql-snow {
+        border-color: #374151;
+        background: #030712;
+        color: #e5e7eb;
+        font-size: 1rem;
+        min-height: 300px;
+    }
+    .ql-editor {
+        min-height: 300px;
+    }
+    .ql-editor.ql-blank::before {
+        color: #6b7280;
+    }
+    .ql-snow .ql-editor a { color: #60a5fa; }
+    .ql-snow .ql-editor blockquote {
+        border-left-color: #4b5563;
+        color: #9ca3af;
+    }
+    .ql-snow .ql-editor pre.ql-syntax {
+        background: #1f2937;
+        color: #e5e7eb;
+    }
+    .ql-snow .ql-editor code {
+        background: #374151;
+        padding: 0.125rem 0.25rem;
+        border-radius: 0.25rem;
+    }
+</style>
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="flex-1 overflow-y-auto">
+    <div class="max-w-3xl mx-auto px-6 py-8" x-data="noteEditor()" x-cloak>
+
+        {% if error %}
+        <div class="text-center py-12 text-gray-500">
+            <p>{{ error }}</p>
+            <a href="/notes" class="text-blue-400 hover:text-blue-300 text-sm mt-2 inline-block">Back to notes</a>
+        </div>
+        {% else %}
+
+        <!-- Back link -->
+        <a href="/notes" class="inline-flex items-center gap-1.5 text-sm text-gray-400 hover:text-gray-200 mb-6 transition-colors">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
+            </svg>
+            Back to notes
+        </a>
+
+        <!-- View Mode -->
+        <template x-if="!editing">
+            <div>
+                <!-- Title + Edit button -->
+                <div class="flex items-center gap-3 mb-4">
+                    <h1 class="text-2xl font-semibold">{{ note.get('title', note['_name']) }}</h1>
+                    <button @click="startEdit()" class="px-3 py-1 text-sm bg-gray-800 hover:bg-gray-700 text-gray-300 rounded-lg border border-gray-700 transition-colors">
+                        Edit
+                    </button>
+                </div>
+
+                <!-- Metadata -->
+                <div class="flex flex-wrap items-center gap-3 mb-6 text-sm">
+                    {% if note.get('tags') %}
+                    <div class="flex flex-wrap gap-1.5">
+                        {% for tag in note['tags'] %}
+                        <span class="px-2 py-0.5 text-xs rounded-full bg-blue-900/50 text-blue-300 border border-blue-800/50">{{ tag }}</span>
+                        {% endfor %}
+                    </div>
+                    {% endif %}
+                    {% if note.get('category') %}
+                    <span class="px-2 py-0.5 text-xs rounded-full bg-purple-900/50 text-purple-300 border border-purple-800/50">{{ note['category'] }}</span>
+                    {% endif %}
+                    {% if note.get('type') %}
+                    <span class="text-gray-500">{{ note['type'] }}</span>
+                    {% endif %}
+                    {% if note.get('status') %}
+                    <span class="text-gray-500">{{ note['status'] }}</span>
+                    {% endif %}
+                    {% if note.get('created_at') %}
+                    <span class="text-gray-600 text-xs">{{ note['created_at'] }}</span>
+                    {% endif %}
+                </div>
+
+                <!-- Body -->
+                <div id="note-body" class="prose-chat text-gray-200 leading-relaxed border-t border-gray-800 pt-6"></div>
+
+                <!-- Links -->
+                {% if links %}
+                <div class="mt-8 border-t border-gray-800 pt-6">
+                    <h2 class="text-sm font-medium text-gray-400 uppercase tracking-wide mb-3">Links</h2>
+                    <div class="space-y-2">
+                        {% for link in links %}
+                        <a href="/notes/{{ link['target'] }}"
+                           class="flex items-center gap-2 px-3 py-2 bg-gray-900 border border-gray-800 rounded-lg hover:border-gray-600 transition-colors text-sm">
+                            <svg class="w-4 h-4 text-gray-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/>
+                            </svg>
+                            <span class="text-gray-200">{{ link['target'] }}</span>
+                            {% if link.get('edge_type') %}
+                            <span class="text-xs text-gray-500">({{ link['edge_type'] }})</span>
+                            {% endif %}
+                        </a>
+                        {% endfor %}
+                    </div>
+                </div>
+                {% endif %}
+
+                <!-- Backlinks / Mentions -->
+                {% if mentions %}
+                <div class="mt-8 border-t border-gray-800 pt-6">
+                    <h2 class="text-sm font-medium text-gray-400 uppercase tracking-wide mb-3">Mentioned by</h2>
+                    <div class="space-y-2">
+                        {% for mention in mentions %}
+                        <a href="/notes/{{ mention }}"
+                           class="flex items-center gap-2 px-3 py-2 bg-gray-900 border border-gray-800 rounded-lg hover:border-gray-600 transition-colors text-sm">
+                            <svg class="w-4 h-4 text-gray-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                            </svg>
+                            <span class="text-gray-200">{{ mention }}</span>
+                        </a>
+                        {% endfor %}
+                    </div>
+                </div>
+                {% endif %}
+            </div>
+        </template>
+
+        <!-- Edit Mode -->
+        <template x-if="editing">
+            <div>
+                <div class="flex items-center gap-3 mb-6">
+                    <h2 class="text-lg font-semibold text-gray-300">Editing note</h2>
+                    <div class="flex gap-2 ml-auto">
+                        <button @click="cancelEdit()" class="px-3 py-1.5 text-sm bg-gray-800 hover:bg-gray-700 text-gray-300 rounded-lg border border-gray-700 transition-colors">
+                            Cancel
+                        </button>
+                        <button @click="saveNote()" :disabled="saving" class="px-4 py-1.5 text-sm bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-lg transition-colors">
+                            <span x-show="!saving">Save</span>
+                            <span x-show="saving">Saving...</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Error message -->
+                <div x-show="errorMsg" x-text="errorMsg" class="mb-4 px-3 py-2 text-sm bg-red-900/50 text-red-300 border border-red-800/50 rounded-lg"></div>
+
+                <!-- Title -->
+                <div class="mb-4">
+                    <label class="block text-sm text-gray-400 mb-1">Title</label>
+                    <input type="text" x-model="editTitle"
+                           class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-gray-200 text-sm focus:outline-none focus:border-blue-500">
+                </div>
+
+                <!-- Tags -->
+                <div class="mb-4">
+                    <label class="block text-sm text-gray-400 mb-1">Tags (comma-separated)</label>
+                    <input type="text" x-model="editTags"
+                           class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-gray-200 text-sm focus:outline-none focus:border-blue-500">
+                </div>
+
+                <!-- Category -->
+                <div class="mb-4">
+                    <label class="block text-sm text-gray-400 mb-1">Category</label>
+                    <input type="text" x-model="editCategory"
+                           class="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-lg text-gray-200 text-sm focus:outline-none focus:border-blue-500">
+                </div>
+
+                <!-- Quill Editor -->
+                <div class="mb-4">
+                    <label class="block text-sm text-gray-400 mb-1">Body</label>
+                    <div id="quill-editor"></div>
+                </div>
+            </div>
+        </template>
+
+        {% endif %}
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% if note %}
+<script>
+function noteEditor() {
+    const rawBody = {{ note['_body'] | tojson }};
+    const noteName = {{ note['_name'] | tojson }};
+    const noteTitle = {{ note.get('title', '') | tojson }};
+    const noteTags = {{ note.get('tags', []) | tojson }};
+    const noteCategory = {{ note.get('category', '') | tojson }};
+
+    return {
+        editing: false,
+        saving: false,
+        errorMsg: '',
+        editTitle: noteTitle,
+        editTags: (noteTags || []).join(', '),
+        editCategory: noteCategory || '',
+        quill: null,
+
+        init() {
+            // Render markdown body in view mode
+            this.$nextTick(() => {
+                const el = document.getElementById('note-body');
+                if (el && rawBody) {
+                    el.innerHTML = marked.parse(rawBody);
+                }
+            });
+        },
+
+        startEdit() {
+            this.editing = true;
+            this.editTitle = noteTitle;
+            this.editTags = (noteTags || []).join(', ');
+            this.editCategory = noteCategory || '';
+            this.errorMsg = '';
+            this.$nextTick(() => {
+                const container = document.getElementById('quill-editor');
+                if (!container) return;
+                this.quill = new Quill(container, {
+                    theme: 'snow',
+                    modules: {
+                        toolbar: [
+                            [{ header: [1, 2, 3, false] }],
+                            ['bold', 'italic', 'underline', 'strike'],
+                            ['blockquote', 'code-block'],
+                            [{ list: 'ordered' }, { list: 'bullet' }],
+                            ['link'],
+                            ['clean'],
+                        ],
+                    },
+                    placeholder: 'Write your note...',
+                });
+                // Convert markdown to HTML and load into editor
+                const html = marked.parse(rawBody || '');
+                this.quill.root.innerHTML = html;
+            });
+        },
+
+        cancelEdit() {
+            this.editing = false;
+            this.quill = null;
+        },
+
+        async saveNote() {
+            if (!this.quill) return;
+            this.saving = true;
+            this.errorMsg = '';
+
+            const html = this.quill.root.innerHTML;
+            const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' });
+            const markdown = turndown.turndown(html);
+
+            const tags = this.editTags
+                .split(',')
+                .map(t => t.trim())
+                .filter(t => t.length > 0);
+
+            try {
+                const resp = await fetch(`/notes/${noteName}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        body: markdown,
+                        title: this.editTitle || null,
+                        tags: tags,
+                        category: this.editCategory || null,
+                    }),
+                });
+                const data = await resp.json();
+                if (!resp.ok) {
+                    this.errorMsg = data.error || 'Failed to save.';
+                } else {
+                    window.location.reload();
+                }
+            } catch (e) {
+                this.errorMsg = 'Network error — could not save.';
+            } finally {
+                this.saving = false;
+            }
+        },
+    };
+}
+</script>
+{% endif %}
+{% endblock %}

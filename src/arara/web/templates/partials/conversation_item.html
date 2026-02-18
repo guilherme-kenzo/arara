@@ -1,0 +1,7 @@
+{% for conv in conversations %}
+<a href="/?conv={{ conv.id }}"
+   class="block px-3 py-2 rounded-lg text-sm transition-colors {{ 'bg-gray-800 text-white' if conv.id == current_conv_id else 'text-gray-400 hover:bg-gray-800/50 hover:text-gray-200' }}">
+    <div class="truncate">#{{ conv.id }}</div>
+    <div class="text-xs text-gray-500 mt-0.5">{{ conv.created_at.strftime('%b %d, %H:%M') }}</div>
+</a>
+{% endfor %}
