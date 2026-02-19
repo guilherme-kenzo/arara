@@ -6,6 +6,7 @@ knowledge base directory.
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timezone
 from fnmatch import fnmatch
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 
 def _load_ignore_patterns(kb_path: str | Path) -> list[str]:
@@ -116,6 +119,14 @@ def create_note(
     frontmatter.update(extra_frontmatter)
 
     path.write_text(_serialize_note(frontmatter, content))
+
+    try:
+        from arara.knowledge.index import index_note
+        note_name = str(path.relative_to(kb).with_suffix(""))
+        index_note(str(kb_path), note_name, title, content)
+    except Exception as e:
+        logger.warning("Failed to index note %s: %s", path, e)
+
     return str(path)
 
 
@@ -152,6 +163,13 @@ def edit_note(
     frontmatter.update(frontmatter_updates)
 
     path.write_text(_serialize_note(frontmatter, body))
+
+    try:
+        from arara.knowledge.index import index_note
+        index_note(kb_path, note_name, frontmatter.get("title", note_name), body)
+    except Exception as e:
+        logger.warning("Failed to update index for note %s: %s", note_name, e)
+
     return str(path)
 
 
@@ -207,3 +225,9 @@ def delete_note(kb_path: str, note_name: str) -> None:
     if not path.exists():
         raise FileNotFoundError(f"Note not found: {note_name}")
     path.unlink()
+
+    try:
+        from arara.knowledge.index import remove_from_index
+        remove_from_index(kb_path, note_name)
+    except Exception as e:
+        logger.warning("Failed to remove note %s from index: %s", note_name, e)

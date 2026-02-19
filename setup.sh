@@ -124,7 +124,7 @@ echo -e "${BOLD}LLM Provider${NC}"
 echo "  Choose which LLM provider to use:"
 echo ""
 echo "    1) Anthropic  (Claude — recommended)"
-echo "    2) OpenAI     (GPT-4o)"
+echo "    2) OpenAI     (GPT-5-mini)"
 echo "    3) Gemini     (Google)"
 echo "    4) Ollama     (local, no API key needed)"
 echo ""
@@ -153,8 +153,8 @@ case "$LLM_CHOICE" in
         ;;
     2)
         MODEL_PROVIDER="openai"
-        MODEL_ID="gpt-4o"
-        MODEL_NAME="gpt-4o"
+        MODEL_ID="gpt-5-mini"
+        MODEL_NAME="gpt-5-mini"
         echo ""
         ask_secret OPENAI_API_KEY "OpenAI API key"
         require_nonempty OPENAI_API_KEY "OpenAI API key"
@@ -190,6 +190,44 @@ case "$LLM_CHOICE" in
         ;;
 esac
 
+echo ""
+
+# ─── Web UI password ─────────────────────────────────────────────────────────
+echo -e "${BOLD}Web UI${NC}"
+echo "  Set a password for the web interface."
+echo ""
+
+WEB_PASSWORD=""
+WEB_PASSWORD_HASH=""
+WEB_SECRET_KEY=""
+
+while true; do
+    ask_secret WEB_PASSWORD "Web UI password"
+    require_nonempty WEB_PASSWORD "Web UI password"
+    ask_secret WEB_PASSWORD_CONFIRM "Confirm password"
+    if [ "$WEB_PASSWORD" = "$WEB_PASSWORD_CONFIRM" ]; then
+        break
+    fi
+    fail "Passwords do not match. Try again."
+done
+
+# Generate bcrypt hash — try python3 first, fall back to docker
+_hash_password() {
+    local pw="$1"
+    # Try host python3 with bcrypt
+    if python3 -c "import bcrypt" &>/dev/null; then
+        python3 -c "import bcrypt,sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())" "$pw"
+        return
+    fi
+    # Fall back to docker
+    docker run --rm python:3-slim sh -c \
+        "pip install -q bcrypt && python3 -c \"import bcrypt,sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())\" \"\$1\"" \
+        -- "$pw"
+}
+
+WEB_PASSWORD_HASH="$(_hash_password "$WEB_PASSWORD")"
+WEB_SECRET_KEY="$(openssl rand -base64 32)"
+ok "Web UI password set."
 echo ""
 
 # ─── Optional integrations ───────────────────────────────────────────────────
@@ -279,6 +317,7 @@ if [ -n "$ALLOWED_IDS" ]; then
 else
     echo -e "  Allowed user IDs:    ${YELLOW}all (unrestricted)${NC}"
 fi
+echo -e "  Web UI password:     ${GREEN}set${NC}"
 echo -e "  LLM provider:        ${GREEN}${MODEL_PROVIDER}${NC} (${MODEL_ID})"
 [ -n "$BRAVE_API_KEY" ]     && echo -e "  Brave Search:        ${GREEN}enabled${NC}" || echo "  Brave Search:        disabled"
 [ "$WHISPER_MODE" = "api" ] && echo -e "  Whisper:             ${GREEN}enabled${NC}" || echo "  Whisper:             disabled"
@@ -321,6 +360,7 @@ if check_overwrite .env; then
         [ -n "$BRAVE_API_KEY" ]     && echo "BRAVE_API_KEY=$BRAVE_API_KEY"
         [ -n "$GOG_ACCOUNT" ]       && echo "GOG_ACCOUNT=$GOG_ACCOUNT"
         [ -n "$GOG_KEYRING_PASSWORD" ] && echo "GOG_KEYRING_PASSWORD=$GOG_KEYRING_PASSWORD"
+        echo "WEB_SECRET_KEY=$WEB_SECRET_KEY"
         echo "REDIS_URL=redis://redis:6379/0"
     } > .env
     ok "Generated .env"
@@ -375,6 +415,10 @@ if check_overwrite config/config.yaml; then
         echo ""
         echo "whisper:"
         echo "  mode: $WHISPER_MODE"
+        echo ""
+        echo "web:"
+        echo "  password_hash: \"$WEB_PASSWORD_HASH\""
+        echo "  secret_key: \${WEB_SECRET_KEY}"
         echo ""
         echo "mcp_servers:"
         echo "  - name: playwright"

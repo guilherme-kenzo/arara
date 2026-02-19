@@ -18,6 +18,32 @@
         {% endif %}
         {% endfor %}
 
+        <!-- Debug modal -->
+        <div x-show="debugModal" x-cloak @click.self="debugModal = null"
+             class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+            <div class="bg-gray-900 border border-gray-700 rounded-xl max-w-2xl w-full max-h-[80vh] flex flex-col">
+                <div class="flex items-center justify-between px-4 py-3 border-b border-gray-800 shrink-0">
+                    <h3 class="text-sm font-medium text-gray-200">Tool calls</h3>
+                    <button @click="debugModal = null" class="text-gray-500 hover:text-gray-300 text-lg leading-none">&times;</button>
+                </div>
+                <div class="overflow-y-auto p-4 space-y-5 flex-1">
+                    <template x-for="(call, i) in (debugModal || [])" :key="i">
+                        <div class="space-y-2">
+                            <div class="text-xs font-mono font-semibold text-blue-400" x-text="(i + 1) + '. ' + call.tool_name"></div>
+                            <div class="text-xs text-gray-500 uppercase tracking-wide">Arguments</div>
+                            <pre class="text-xs bg-gray-950 text-gray-300 p-2 rounded overflow-x-auto whitespace-pre-wrap" x-text="JSON.stringify(call.arguments, null, 2)"></pre>
+                            <template x-if="call.result !== null">
+                                <div>
+                                    <div class="text-xs text-gray-500 uppercase tracking-wide mb-1">Result</div>
+                                    <pre class="text-xs bg-gray-950 text-gray-300 p-2 rounded overflow-x-auto whitespace-pre-wrap" x-text="call.result"></pre>
+                                </div>
+                            </template>
+                        </div>
+                    </template>
+                </div>
+            </div>
+        </div>
+
         <!-- Streaming message container -->
         <div x-show="streaming" x-cloak class="flex justify-start" id="stream-container">
             <div class="bg-gray-800 text-gray-100 rounded-2xl rounded-bl-md px-4 py-3 max-w-2xl">
@@ -147,6 +173,8 @@ function chatApp() {
         streamContent: '',
         toolCalls: [],
         pendingApproval: null,
+        debugHistory: [],
+        debugModal: null,
         convId: {{ current_conv_id }},
 
         init() {
@@ -154,17 +182,34 @@ function chatApp() {
             document.querySelectorAll('.markdown-render').forEach(el => {
                 const raw = el.getAttribute('data-content');
                 if (raw) {
-                    try { el.innerHTML = marked.parse(raw); }
+                    try { el.innerHTML = this.renderMarkdown(raw); }
                     catch { el.textContent = raw; }
                 }
             });
             this.scrollToBottom();
+
+            // Delegated click for debug buttons (inserted via innerHTML)
+            this.$refs.messages.addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-debug-idx]');
+                if (btn) {
+                    const idx = parseInt(btn.dataset.debugIdx, 10);
+                    this.debugModal = this.debugHistory[idx] || null;
+                }
+            });
         },
 
         renderMarkdown(text) {
             if (!text) return '';
             try {
-                return marked.parse(text);
+                let html = marked.parse(text);
+                html = html.replace(/\[\[([^\]]+)\]\]/g, (_, linkText) => {
+                    const pipeIdx = linkText.indexOf('|');
+                    const target = pipeIdx >= 0 ? linkText.substring(0, pipeIdx) : linkText;
+                    const display = pipeIdx >= 0 ? linkText.substring(pipeIdx + 1) : linkText.split('/').pop();
+                    const encodedTarget = target.split('/').map(s => encodeURIComponent(s)).join('/');
+                    return `<a href="/notes/${encodedTarget}">${display}</a>`;
+                });
+                return html;
             } catch {
                 return text;
             }
@@ -219,12 +264,19 @@ function chatApp() {
 
             evtSource.addEventListener('tool_call', (e) => {
                 const data = JSON.parse(e.data);
-                this.toolCalls.push(data);
+                this.toolCalls.push({ ...data, result: null });
                 this.scrollToBottom();
             });
 
             evtSource.addEventListener('tool_result', (e) => {
-                // Could show inline, for now just scroll
+                const data = JSON.parse(e.data);
+                // Attach result to the last unmatched call
+                for (let i = this.toolCalls.length - 1; i >= 0; i--) {
+                    if (this.toolCalls[i].result === null) {
+                        this.toolCalls[i].result = data.result;
+                        break;
+                    }
+                }
                 this.scrollToBottom();
             });
 
@@ -238,11 +290,24 @@ function chatApp() {
                 evtSource.close();
                 const data = JSON.parse(e.data);
 
+                // Snapshot tool calls and store in history before clearing
+                const calls = [...this.toolCalls];
+                let debugBtn = '';
+                if (calls.length > 0) {
+                    const idx = this.debugHistory.length;
+                    this.debugHistory.push(calls);
+                    const label = calls.length === 1 ? '1 tool call' : `${calls.length} tool calls`;
+                    debugBtn = `<button data-debug-idx="${idx}" class="mt-2 flex items-center gap-1.5 text-xs text-gray-500 hover:text-gray-300 transition-colors">
+                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><circle cx="12" cy="12" r="3"/></svg>
+                        ${label}
+                    </button>`;
+                }
+
                 // Replace streaming container with final message
                 if (data.content) {
                     const finalBubble = document.createElement('div');
                     finalBubble.className = 'flex justify-start';
-                    finalBubble.innerHTML = `<div class="bg-gray-800 text-gray-100 rounded-2xl rounded-bl-md px-4 py-3 max-w-2xl"><div class="prose-chat text-sm">${this.renderMarkdown(data.content)}</div></div>`;
+                    finalBubble.innerHTML = `<div class="bg-gray-800 text-gray-100 rounded-2xl rounded-bl-md px-4 py-3 max-w-2xl"><div class="prose-chat text-sm">${this.renderMarkdown(data.content)}</div>${debugBtn}</div>`;
                     messagesEl.insertBefore(finalBubble, document.getElementById('stream-container'));
                 }
 

@@ -1,4 +1,12 @@
-"""Search pipeline: single-agent search + relevance evaluation."""
+"""Search pipeline for auto-linking notes.
+
+Retrieve mode: handled directly by SearchKnowledgeTool via FTS5 (no agent needed).
+
+Link mode (used by CreateNoteTool after note creation):
+  1. FTS5 search finds candidates.
+  2. A single LLM call decides which candidates are worth linking and assigns
+     edge types.
+"""
 
 from __future__ import annotations
 
@@ -12,39 +20,47 @@ from arara.knowledge.edges import (
     insert_link,
     load_edge_types,
 )
-from arara.tools.knowledge import ListNotesTool, ReadNoteTool
-from arara.tools.search_helpers import GlobFilesTool, GrepFilesTool
+from arara.knowledge.index import search
+from arara.knowledge.notes import read_note
 
 logger = logging.getLogger(__name__)
 
 _PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 
-# Mode-specific instruction blocks injected into the prompt template
-_RETRIEVE_MODE_INSTRUCTIONS = """\
-## Mode: retrieve
+_LINK_PROMPT_TEMPLATE = """\
+You are deciding which notes to create permanent links FROM a source note.
+Favor precision — only link notes that a reader of the source would genuinely need.
+Tangential or loosely related notes should NOT be linked. When in doubt, don't link.
 
-You are searching for notes relevant to a user query. **Favor recall** — include any note that could plausibly \
-help the user understand, act on, or contextualize the query. When in doubt, include it; the caller can handle \
-extra results. Err on the side of finding more rather than fewer notes."""
+## Source note
 
-_LINK_MODE_INSTRUCTIONS = """\
-## Mode: link
+Title: {source_title}
 
-You are finding notes to create permanent edges FROM a source note. **Favor precision** — only include notes with \
-strong, specific relevance. Ask: "Would a person reading the source note genuinely need this note to understand, \
-act on, or contextualize it?" Tangential or loosely related notes should be excluded. Your default answer should \
-be "no link."
+{source_body}
 
-For each relevant note, select the most appropriate edge type from the dictionary below. If no existing type fits, \
-propose a new one using the format: `new: name, inverse, description, symmetric`"""
+## Candidate notes (found by full-text search)
 
-_EDGE_TYPE_INSTRUCTIONS_TEMPLATE = """\
-## Edge Type Dictionary
+{candidates_block}
+
+## Edge type dictionary
 
 {edge_types_str}
 
-For the `edge_type` field in RESULTS, use one of the types above or propose a new one with: \
-`new: name_snake_case, inverse_name, description, true/false`"""
+For each candidate, decide: is it worth linking from the source note?
+If yes, pick the most appropriate edge type from the dictionary above.
+If no existing type fits, propose a new one with:
+  `new: name_snake_case, inverse_name, description, true/false`
+
+Output your results in this exact format:
+
+RESULTS:
+- note-name | edge_type_or_none | One-sentence reason
+
+If no candidates are worth linking, output:
+
+RESULTS:
+(none)
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -65,7 +81,6 @@ def _parse_results(response: str) -> list[dict]:
             continue
 
         if in_results and stripped.startswith("- "):
-            # Parse: "- note-name | edge_type | reason"
             parts = stripped[2:].split("|", maxsplit=2)
             name = parts[0].strip()
             edge_type = parts[1].strip() if len(parts) > 1 else None
@@ -82,7 +97,6 @@ def _parse_results(response: str) -> list[dict]:
                 })
 
         elif in_results and stripped and not stripped.startswith("```"):
-            # Non-empty, non-list line after RESULTS: means we've left the block
             if not stripped.startswith("("):
                 in_results = False
 
@@ -90,15 +104,12 @@ def _parse_results(response: str) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Keep _parse_evaluation for relink_notes.py compatibility
+# Kept for backwards compatibility with scripts/relink_notes.py
 # ---------------------------------------------------------------------------
 
 
 def _parse_evaluation(response_text: str) -> dict:
-    """Parse the evaluator's structured response.
-
-    Kept for backwards compatibility with scripts/relink_notes.py.
-    """
+    """Parse the evaluator's structured response."""
     result = {"relevant": False, "edge_type": None, "reason": ""}
 
     relevant_match = re.search(r"RELEVANT:\s*(yes|no)", response_text, re.IGNORECASE)
@@ -117,38 +128,7 @@ def _parse_evaluation(response_text: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Build system prompt from template
-# ---------------------------------------------------------------------------
-
-
-def _build_search_prompt(mode: str, kb_path: str) -> str:
-    """Build the search agent system prompt with mode and edge type info."""
-    template = (_PROMPTS_DIR / "search.md").read_text()
-
-    if mode == "link":
-        mode_instructions = _LINK_MODE_INSTRUCTIONS
-        edge_types = load_edge_types(kb_path)
-        edge_types_str = "\n".join(
-            f"- {name}: {info['description']}" for name, info in edge_types.items()
-        )
-        edge_type_instructions = _EDGE_TYPE_INSTRUCTIONS_TEMPLATE.format(
-            edge_types_str=edge_types_str
-        )
-    else:
-        mode_instructions = _RETRIEVE_MODE_INSTRUCTIONS
-        edge_type_instructions = (
-            "For the `edge_type` field in RESULTS, use `none` (retrieve mode does not assign edge types)."
-        )
-
-    return template.replace(
-        "{{mode_instructions}}", mode_instructions
-    ).replace(
-        "{{edge_type_instructions}}", edge_type_instructions
-    )
-
-
-# ---------------------------------------------------------------------------
-# High-level search pipeline
+# Link pipeline
 # ---------------------------------------------------------------------------
 
 
@@ -159,81 +139,113 @@ async def run_search_pipeline(
     mode: str = "retrieve",
     source_note: str | None = None,
 ) -> list[dict]:
-    """Run the search pipeline: a single agent searches, reads, and judges relevance.
+    """Run the search pipeline for auto-linking after note creation.
+
+    In retrieve mode, callers should use SearchKnowledgeTool (FTS5 directly).
+    This function is kept for link mode: FTS5 finds candidates, then a single
+    LLM call assigns edge types and filters irrelevant candidates.
 
     Args:
         user_id: User ID.
         kb_path: Knowledge base path.
-        query: Search query or note content.
-        mode: "retrieve" for context retrieval, "link" for auto-linking.
+        query: Note title + content used as the FTS5 query.
+        mode: "retrieve" (pass-through, returns raw FTS5 hits) or "link".
         source_note: When mode="link", the note being linked from.
 
     Returns:
         List of relevant note dicts with keys: name, edge_type, reason.
     """
-    logger.info("Search pipeline started: mode=%s, query=%r", mode, query[:200])
+    logger.info("Search pipeline: mode=%s, query=%r", mode, query[:200])
 
-    # Build prompt and create agent
-    system_prompt = _build_search_prompt(mode, kb_path)
+    # --- Retrieve mode: just return FTS5 results (no LLM) ---
+    if mode == "retrieve":
+        return search(kb_path, query)
 
-    tools = [
-        GrepFilesTool(kb_path),
-        GlobFilesTool(kb_path),
-        ReadNoteTool(kb_path),
-        ListNotesTool(kb_path),
-    ]
+    # --- Link mode: FTS5 candidates → single LLM call ---
+    candidates = search(kb_path, query, limit=15)
+
+    if source_note:
+        candidates = [c for c in candidates if c["name"] != source_note]
+
+    if not candidates:
+        logger.info("No FTS5 candidates for linking, skipping LLM step")
+        return []
+
+    # Read source note for context
+    source_title = source_note or "unknown"
+    source_body = ""
+    if source_note:
+        try:
+            note = read_note(kb_path, source_note)
+            source_title = note.get("title", source_note)
+            source_body = note.get("_body", "")[:600]
+        except FileNotFoundError:
+            pass
+
+    # Build candidates block
+    candidate_lines = []
+    for c in candidates:
+        excerpt = c.get("excerpt", "")
+        candidate_lines.append(f"- {c['name']} | {c.get('title', c['name'])} | {excerpt}")
+    candidates_block = "\n".join(candidate_lines)
+
+    # Build edge type string
+    edge_types = load_edge_types(kb_path)
+    edge_types_str = "\n".join(
+        f"- {name}: {info['description']}" for name, info in edge_types.items()
+    )
+
+    prompt = _LINK_PROMPT_TEMPLATE.format(
+        source_title=source_title,
+        source_body=source_body,
+        candidates_block=candidates_block,
+        edge_types_str=edge_types_str,
+    )
 
     agent, messages = create_agent(
         user_id=user_id,
         role="search",
-        tools=tools,
-        system_prompt=system_prompt,
-        max_iterations=12,
+        tools=[],
+        system_prompt=prompt,
+        max_iterations=2,
     )
 
-    # Run agent
-    execution = await agent.run_async(input=query, messages=messages)
+    execution = await agent.run_async(
+        input="Decide which candidates to link and assign edge types.",
+        messages=messages,
+    )
+    logger.debug("Link agent raw output:\n%s", execution.response)
 
-    logger.debug("Search agent raw output:\n%s", execution.response)
-
-    # Parse results
     results = _parse_results(execution.response)
-    logger.info("Parsed %d results: %s", len(results), [r["name"] for r in results])
+    logger.info("Link pipeline: %d candidates → %d links", len(candidates), len(results))
 
-    # Remove the source note itself from results
     if source_note:
         results = [r for r in results if r["name"] != source_note]
 
-    if not results:
-        logger.info("No relevant results, returning empty")
-        return []
+    # Create links and handle new edge type proposals
+    for result in results:
+        edge_type = result.get("edge_type", "")
+        if not edge_type:
+            continue
 
-    # In link mode, create links and handle new edge type proposals
-    if mode == "link" and source_note:
-        for result in results:
-            edge_type = result.get("edge_type", "")
-            if not edge_type:
+        if edge_type.startswith("new:"):
+            parts = [p.strip() for p in edge_type[4:].split(",")]
+            if len(parts) >= 3:
+                new_name = parts[0]
+                new_inverse = parts[1]
+                new_desc = parts[2]
+                new_symmetric = len(parts) > 3 and parts[3].lower() == "true"
+                add_edge_type(kb_path, new_name, new_inverse, new_desc, new_symmetric)
+                edge_type = new_name
+                result["edge_type"] = edge_type
+            else:
+                logger.warning("Malformed new edge type proposal: %s", edge_type)
                 continue
 
-            # Handle new edge type proposals
-            if edge_type.startswith("new:"):
-                parts = [p.strip() for p in edge_type[4:].split(",")]
-                if len(parts) >= 3:
-                    new_name = parts[0]
-                    new_inverse = parts[1]
-                    new_desc = parts[2]
-                    new_symmetric = len(parts) > 3 and parts[3].lower() == "true"
-                    add_edge_type(kb_path, new_name, new_inverse, new_desc, new_symmetric)
-                    edge_type = new_name
-                    result["edge_type"] = edge_type
-                else:
-                    logger.warning("Malformed new edge type proposal: %s", edge_type)
-                    continue
-
-            try:
-                insert_link(kb_path, source_note, result["name"], edge_type)
-                logger.info("Linked %s -> %s (%s)", source_note, result["name"], edge_type)
-            except Exception as e:
-                logger.warning("Failed to link %s -> %s: %s", source_note, result["name"], e)
+        try:
+            insert_link(kb_path, source_note, result["name"], edge_type)
+            logger.info("Linked %s -> %s (%s)", source_note, result["name"], edge_type)
+        except Exception as e:
+            logger.warning("Failed to link %s -> %s: %s", source_note, result["name"], e)
 
     return results

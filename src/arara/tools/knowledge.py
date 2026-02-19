@@ -6,7 +6,9 @@ import logging
 from pathlib import Path
 from typing import Optional
 
-from pydantic import BaseModel
+import json
+
+from pydantic import BaseModel, field_validator
 
 from agent_loop import Tool
 
@@ -47,6 +49,13 @@ class EditNoteInput(BaseModel):
     content: Optional[str] = None
     frontmatter_updates: Optional[dict] = None
 
+    @field_validator("frontmatter_updates", mode="before")
+    @classmethod
+    def parse_frontmatter_updates(cls, v):
+        if isinstance(v, str):
+            return json.loads(v)
+        return v
+
 
 class ListNotesInput(BaseModel):
     tags: Optional[list[str]] = None
@@ -63,6 +72,15 @@ class SearchKnowledgeInput(BaseModel):
     query: str
 
 
+class GrepKnowledgeInput(BaseModel):
+    query: str
+    limit: int = 10
+
+
+class RebuildIndexInput(BaseModel):
+    pass
+
+
 class LinkNotesInput(BaseModel):
     source: str
     target: str
@@ -72,6 +90,11 @@ class LinkNotesInput(BaseModel):
 class UnlinkNotesInput(BaseModel):
     source: str
     target: str
+
+
+class ExploreGraphInput(BaseModel):
+    note_name: str
+    max_depth: int = 2
 
 
 # ---------------------------------------------------------------------------
@@ -280,34 +303,109 @@ class UnlinkNotesTool(Tool):
             return str(e)
 
 
+class ExploreGraphTool(Tool):
+    name = "explore_graph"
+    description = (
+        "Explore the knowledge graph starting from a note, following outgoing links "
+        "up to max_depth hops away. Returns each reachable note with its title, tags, "
+        "and outgoing connections. Useful for understanding the neighbourhood of a note "
+        "or tracing chains of relationships."
+    )
+    input_model = ExploreGraphInput
+
+    def __init__(self, kb_path: str) -> None:
+        self.kb_path = kb_path
+
+    async def execute(self, note_name: str, max_depth: int = 2) -> str:
+        from arara.knowledge.edges import get_links
+
+        if max_depth < 0:
+            return "max_depth must be >= 0."
+        if max_depth > 5:
+            max_depth = 5  # guard against runaway traversals
+
+        # BFS
+        visited: dict[str, int] = {}   # note_name -> depth first reached
+        node_info: dict[str, dict] = {}
+        node_edges: dict[str, list[dict]] = {}
+        queue: list[tuple[str, int]] = [(note_name, 0)]
+
+        while queue:
+            current, depth = queue.pop(0)
+            if current in visited:
+                continue
+            visited[current] = depth
+
+            try:
+                note = read_note(self.kb_path, current)
+                node_info[current] = {
+                    "title": note.get("title", current),
+                    "tags": note.get("tags", []),
+                }
+            except FileNotFoundError:
+                node_info[current] = {"title": f"(not found) {current}", "tags": []}
+
+            try:
+                links = get_links(self.kb_path, current)
+            except FileNotFoundError:
+                links = []
+            node_edges[current] = links
+
+            if depth < max_depth:
+                for link in links:
+                    if link["target"] not in visited:
+                        queue.append((link["target"], depth + 1))
+
+        if not visited:
+            return f"Note not found: {note_name}"
+
+        # Collect targets that were referenced but not explored (beyond max_depth)
+        truncated: set[str] = set()
+        for node, links in node_edges.items():
+            for link in links:
+                if link["target"] not in visited:
+                    truncated.add(link["target"])
+
+        lines = [f"Graph from: {note_name} (max_depth={max_depth})", ""]
+        for node, depth in visited.items():
+            info = node_info[node]
+            tags = info["tags"]
+            tag_str = f" [{', '.join(tags)}]" if tags else ""
+            lines.append(f"[depth {depth}] {node} — \"{info['title']}\"{tag_str}")
+            links = node_edges.get(node, [])
+            if links:
+                for link in links:
+                    suffix = " [not explored]" if link["target"] not in visited else ""
+                    lines.append(f"  → {link['target']} ({link['edge_type']}){suffix}")
+            else:
+                lines.append("  (no outgoing links)")
+            lines.append("")
+
+        lines.append(f"Total: {len(visited)} note(s) within {max_depth} hop(s).")
+        if truncated:
+            lines.append(
+                f"Not explored (beyond max_depth): {', '.join(sorted(truncated))}"
+            )
+        return "\n".join(lines)
+
+
 class SearchKnowledgeTool(Tool):
     name = "search_knowledge"
     description = (
         "Search the knowledge base for notes relevant to a query. "
-        "Uses an iterative search subagent and evaluator to find and rank results."
+        "Uses a full-text index (FTS5 trigram) with BM25 ranking."
     )
     input_model = SearchKnowledgeInput
 
-    def __init__(self, kb_path: str, user_id: int) -> None:
+    def __init__(self, kb_path: str) -> None:
         self.kb_path = kb_path
-        self.user_id = user_id
 
     async def execute(self, query: str) -> str:
-        from arara.agent.subagents.search import run_search_pipeline
+        from arara.knowledge.index import search
 
         logger.info("search_knowledge called: query=%r", query[:200])
 
-        try:
-            results = await run_search_pipeline(
-                user_id=self.user_id,
-                kb_path=self.kb_path,
-                query=query,
-                mode="retrieve",
-            )
-        except Exception as e:
-            logger.error("search_knowledge failed: %s", e)
-            return f"Error searching knowledge base: {e}"
-
+        results = search(self.kb_path, query)
         logger.info("search_knowledge returned %d results", len(results))
 
         if not results:
@@ -316,17 +414,72 @@ class SearchKnowledgeTool(Tool):
         lines = []
         for r in results:
             name = r["name"]
-            reason = r.get("reason", "")
+            excerpt = r.get("excerpt", "")
             try:
                 note = read_note(self.kb_path, name)
                 title = note.get("title", name)
                 body = note.get("_body", "")
             except FileNotFoundError:
-                logger.warning("Note %r matched but no longer exists, skipping", name)
+                logger.warning("Note %r in index but not on disk, skipping", name)
                 continue
 
             lines.append(f"## {title} ({name})")
-            lines.append(f"Relevance: {reason}")
+            if excerpt:
+                lines.append(f"Match: {excerpt}")
             lines.append(body)
             lines.append("")
         return "\n".join(lines).strip() if lines else "No relevant notes found."
+
+
+class GrepKnowledgeTool(Tool):
+    name = "grep_knowledge"
+    description = (
+        "Fallback search: runs grep on raw .md files in the knowledge base. "
+        "Use ONLY when search_knowledge returns no results. "
+        "Scores results by how many query terms appear in each file. "
+        "Do NOT use this as your primary search tool — prefer search_knowledge."
+    )
+    input_model = GrepKnowledgeInput
+
+    def __init__(self, kb_path: str) -> None:
+        self.kb_path = kb_path
+
+    async def execute(self, query: str, limit: int = 10) -> str:
+        from arara.knowledge.index import grep_search
+
+        logger.info("grep_knowledge called: query=%r", query[:200])
+
+        results = await grep_search(self.kb_path, query, limit=limit)
+        logger.info("grep_knowledge returned %d results", len(results))
+
+        if not results:
+            return "No matches found."
+
+        lines = []
+        for r in results:
+            name = r["name"]
+            title = r.get("title", name)
+            excerpt = r.get("excerpt", "")
+            lines.append(f"## {title} ({name})")
+            if excerpt:
+                lines.append(excerpt)
+            lines.append("")
+        return "\n".join(lines).strip()
+
+
+class RebuildIndexTool(Tool):
+    name = "rebuild_search_index"
+    description = (
+        "Rebuild the full-text search index for the knowledge base by re-scanning "
+        "all notes. Use this if search_knowledge appears to be missing notes that exist."
+    )
+    input_model = RebuildIndexInput
+
+    def __init__(self, kb_path: str) -> None:
+        self.kb_path = kb_path
+
+    async def execute(self) -> str:
+        from arara.knowledge.index import rebuild_index
+
+        count = rebuild_index(self.kb_path)
+        return f"Search index rebuilt: {count} notes indexed."

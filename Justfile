@@ -72,6 +72,10 @@ run-script script +args="":
 relink kb="data/1/knowledge" +args="":
     docker compose -f docker-compose.dev.yaml exec arara uv run python scripts/relink_notes.py --kb-path {{ kb }} {{ args }}
 
+# Build (or rebuild) the FTS5 search index for a knowledge base (kb= must match knowledge_paths in config.yaml)
+index-kb kb="/mnt/Notes" +args="":
+    docker compose -f docker-compose.dev.yaml exec arara uv run python scripts/index_kb.py --kb-path {{ kb }} {{ args }}
+
 # --- Database ---
 
 # Run aerich migrations

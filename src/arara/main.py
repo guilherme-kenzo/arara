@@ -21,7 +21,7 @@ APP_CONFIG = CONFIG_DIR / "config.yaml"
 
 def main() -> None:
     logging.basicConfig(
-        level=logging.INFO,
+        level=logging.DEBUG,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
 
